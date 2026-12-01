@@ -13,6 +13,7 @@ import {
 import { MicButton } from './MicButton';
 import { useSpeech } from '../../hooks/useSpeech';
 import { isWakeCall, wakeReply } from '../../lib/wake';
+import { isTimeQuestion, timeReply } from '../../lib/clock';
 import { useTtsStore } from '../../lib/tts';
 import type {
   ChatMessage,
@@ -148,7 +149,7 @@ export function InputArea() {
     const reply: ChatMessage = {
       id: generateId(),
       role: 'assistant',
-      content: wakeReply(),
+      content: isTimeQuestion(content) ? timeReply(content) : wakeReply(),
       timestamp: Date.now(),
     };
     addMessage(convId, reply);
@@ -161,7 +162,7 @@ export function InputArea() {
     if (speechState === 'recording') {
       try {
         const text = await stopRecording();
-        if (text && !input.trim() && isWakeCall(text)) {
+        if (text && !input.trim() && (isWakeCall(text) || isTimeQuestion(text))) {
           answerWakeCall(text);
         } else if (text) {
           setInput((prev) => (prev ? prev + ' ' + text : text));
@@ -193,7 +194,7 @@ export function InputArea() {
   const sendMessage = useCallback(async (spoken?: unknown) => {
     const content = (typeof spoken === 'string' ? spoken : input).trim();
     if (!content || streamState.isStreaming) return;
-    if (isWakeCall(content)) {
+    if (isWakeCall(content) || isTimeQuestion(content)) {
       setInput('');
       answerWakeCall(content);
       return;
