@@ -190,8 +190,8 @@ export function InputArea() {
     resetStream();
   }, [resetStream]);
 
-  const sendMessage = useCallback(async () => {
-    const content = input.trim();
+  const sendMessage = useCallback(async (spoken?: unknown) => {
+    const content = (typeof spoken === 'string' ? spoken : input).trim();
     if (!content || streamState.isStreaming) return;
     if (isWakeCall(content)) {
       setInput('');
@@ -578,6 +578,38 @@ export function InputArea() {
     maxTokens,
     answerWakeCall,
   ]);
+
+  // The Android app calls window.__ultronAssist() when it is opened as the
+  // phone's assistant. It returns false until Ultron is ready to listen.
+  const sendRef = useRef(sendMessage);
+  sendRef.current = sendMessage;
+  const speechStateRef = useRef(speechState);
+  speechStateRef.current = speechState;
+  const assistReady = speechEnabled && speechAvailable && !!selectedModel
+    && !modelLoading && !streamState.isStreaming;
+
+  useEffect(() => {
+    const w = window as Window & { __ultronAssist?: () => boolean };
+    w.__ultronAssist = () => {
+      if (speechStateRef.current !== 'idle') return true;
+      if (!assistReady) return false;
+      window.dispatchEvent(new Event('pointerdown')); // cancels the greeting
+      useTtsStore.getState().stop();
+      speechStateRef.current = 'recording';
+      void startRecording(async () => {
+        try {
+          const text = await stopRecording();
+          if (text.trim()) void sendRef.current(text);
+        } catch {
+          // Error is captured in useSpeech
+        }
+      });
+      return true;
+    };
+    return () => {
+      delete w.__ultronAssist;
+    };
+  }, [assistReady, startRecording, stopRecording]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
