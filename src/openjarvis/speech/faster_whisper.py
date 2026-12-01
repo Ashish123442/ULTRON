@@ -116,7 +116,7 @@ class FasterWhisperBackend(SpeechBackend):
                 with tmp:
                     tmp.write(audio)
 
-                kwargs = {"hotwords": "Ultron"}
+                kwargs = {"hotwords": "Ultron", "vad_filter": True}
                 if language:
                     kwargs["language"] = language
 
