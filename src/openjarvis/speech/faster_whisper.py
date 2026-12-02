@@ -117,8 +117,8 @@ class FasterWhisperBackend(SpeechBackend):
                     tmp.write(audio)
 
                 kwargs = {"hotwords": "Ultron", "vad_filter": True}
-                if language:
-                    kwargs["language"] = language
+                # Ultron: assume English rather than guessing from the audio
+                kwargs["language"] = language or "en"
 
                 segments_iter, info = model.transcribe(tmp.name, **kwargs)
                 segments_list = list(segments_iter)
