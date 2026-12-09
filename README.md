@@ -20,7 +20,7 @@ Ultron is my customised, local-first personal AI assistant. It runs entirely on 
 
 \- \*\*Voice out:\*\* text-to-speech with Kokoro (offline), using a deep male voice.
 
-\- \*\*Personality:\*\* calm, dry and sardonic, but helpful. Addresses the owner as "Mr. Singh" or "sir".
+\- \*\*Personality:\*\* calm, dry and sardonic, but helpful. Addresses the owner as "Ma'am" or "sir".
 
 \- \*\*Interface:\*\* custom crimson ULTRON web interface and icons.
 
