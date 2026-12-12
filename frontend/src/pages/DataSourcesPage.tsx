@@ -2332,7 +2332,7 @@ export function DataSourcesPage() {
   }, [activeTab, firstAgent, creatingAgent, ensureAgent]);
 
   const tabs = [
-    { id: 'sources' as const, label: 'Data Sources', icon: Database },
+    { id: 'sources' as const, label: 'Accounts', icon: Database },
     { id: 'messaging' as const, label: 'Messaging Channels', icon: MessageSquare },
     { id: 'memory' as const, label: 'Memory', icon: Brain },
   ];
@@ -2341,11 +2341,18 @@ export function DataSourcesPage() {
     <div className="flex-1 overflow-y-auto px-6 py-10">
       <div className="max-w-5xl mx-auto">
       <header className="mb-6">
+        <button
+          onClick={() => window.history.back()}
+          className="text-xs mb-3 cursor-pointer"
+          style={{ color: 'var(--color-accent)', background: 'transparent', border: 'none', padding: 0 }}
+        >
+          &larr; Back to Settings
+        </button>
         <h1 className="text-lg font-semibold" style={{ color: 'var(--color-text)' }}>
-          Data Sources, Channels &amp; Memory
+          Accounts, Channels &amp; Memory
         </h1>
         <p className="text-sm mt-2 max-w-2xl" style={{ color: 'var(--color-text-secondary)' }}>
-          Connect personal data so the assistant can search across everything, and set up messaging channels to chat from your phone.
+          Link your accounts so ULTRON can search across everything, and set up messaging channels to chat from your phone.
         </p>
       </header>
 

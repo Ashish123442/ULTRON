@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { useNavigate } from 'react-router';
 import {
   Palette,
   Globe,
@@ -286,6 +287,7 @@ const themeOptions: { value: ThemeMode; label: string; icon: typeof Sun }[] = [
 ];
 
 export function SettingsPage() {
+  const navigate = useNavigate();
   const settings = useAppStore((s) => s.settings);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const conversations = useAppStore((s) => s.conversations);
@@ -476,6 +478,19 @@ export function SettingsPage() {
         </header>
 
         <div className="flex flex-col gap-4">
+          {/* Accounts */}
+          <Section title="Accounts">
+            <SettingRow label="Linked accounts" description="Link Gmail, Google Drive, Calendar, Contacts and other services, set up messaging channels and manage memory">
+              <button
+                onClick={() => navigate('/settings/accounts')}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+                style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)', border: 'none' }}
+              >
+                Manage accounts
+              </button>
+            </SettingRow>
+          </Section>
+
           {/* Appearance */}
           <Section title="Appearance">
             <SettingRow label="Theme" description="Choose how ULTRON looks">
