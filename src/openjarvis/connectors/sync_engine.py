@@ -132,6 +132,8 @@ class SyncEngine:
                 if len(batch) >= _BATCH_SIZE:
                     items_ingested += self._pipeline.ingest(batch)
                     batch = []
+                    # ULTRON: remember how far the connector got so a restart resumes here.
+                    current_cursor = getattr(connector, "_last_cursor", None) or current_cursor
                     # Progress checkpoint: track cursor/items so a later
                     # retry can resume from here, but must NOT advance
                     # last_sync -- this sync hasn't completed yet, and
@@ -175,7 +177,7 @@ class SyncEngine:
         self._save_checkpoint(
             connector_id,
             prior_items + items_ingested,
-            cursor=current_cursor,
+            cursor=None,
             error=None,
             last_sync=sync_started_at,
         )

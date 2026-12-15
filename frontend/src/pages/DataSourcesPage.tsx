@@ -834,6 +834,124 @@ export function SyncStatusDisplay({
   );
 }
 
+// ULTRON: one-time Google sign-in. The Client ID and Secret are entered once;
+// after that "Sign in with Google" links Gmail, Drive, Calendar, Contacts and
+// Tasks through a single Google consent screen.
+const GOOGLE_IDS = ['gmail', 'gdrive', 'gcalendar', 'gcontacts', 'google_tasks'];
+
+function GoogleSignInCard({ onLinked }: { onLinked: () => void }) {
+  const [hasKeys, setHasKeys] = useState<boolean | null>(null);
+  const [linked, setLinked] = useState(false);
+  const [clientId, setClientId] = useState('');
+  const [clientSecret, setClientSecret] = useState('');
+  const [changeKeys, setChangeKeys] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+  const [error, setError] = useState('');
+
+  const refresh = useCallback(async () => {
+    try {
+      const info = await getConnector('gmail');
+      setHasKeys(Boolean(info.oauth_setup?.has_credentials));
+      setLinked(Boolean(info.connected));
+    } catch {
+      setHasKeys(false);
+    }
+  }, []);
+
+  useEffect(() => { refresh(); }, [refresh]);
+
+  const needKeys = hasKeys === false || changeKeys;
+
+  const signIn = async () => {
+    setError('');
+    setBusy(true);
+    try {
+      if (needKeys) {
+        const id = clientId.trim();
+        const secret = clientSecret.trim();
+        if (!id.endsWith('.apps.googleusercontent.com') || !secret) {
+          throw new Error('Paste the full Client ID (it ends in .apps.googleusercontent.com) and the Client Secret.');
+        }
+        setStatus('Saving your keys...');
+        const pair = `${id}:${secret}`;
+        await connectSource('gmail', { token: pair, code: pair });
+      }
+      setStatus('Opening Google sign-in. Pick your account in the new window...');
+      await startServerOAuth('gmail');
+      setStatus('Signed in. Starting sync...');
+      for (const id of GOOGLE_IDS) {
+        try { await triggerSync(id); } catch { /* a service may not be available */ }
+      }
+      setClientId('');
+      setClientSecret('');
+      setChangeKeys(false);
+      setStatus('Google account linked.');
+      await refresh();
+      onLinked();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setStatus('');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const inputStyle = {
+    width: '100%', padding: '8px 10px', fontSize: 12, borderRadius: 6, marginBottom: 8,
+    background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)',
+  } as const;
+
+  return (
+    <section className="hud-panel" style={{ padding: '14px 18px' }}>
+      <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--color-text)' }}>
+        Google account {linked && <span style={{ color: 'var(--color-success)', fontSize: 12, fontWeight: 500 }}> · linked</span>}
+      </div>
+      <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', margin: '4px 0 12px' }}>
+        One sign-in links Gmail, Google Drive, Calendar, Contacts and Tasks. Sign in from the PC, not the phone.
+      </div>
+      {hasKeys === null ? (
+        <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)' }}>Checking...</div>
+      ) : (
+        <>
+          {needKeys && (
+            <div>
+              <div style={{ fontSize: 11, color: 'var(--color-text-tertiary)', marginBottom: 6 }}>
+                One-time setup: paste the Client ID and Client Secret from your Google Cloud project.
+              </div>
+              <input style={inputStyle} placeholder="Client ID (ends in .apps.googleusercontent.com)"
+                value={clientId} onChange={(e) => setClientId(e.target.value)} disabled={busy} />
+              <input style={inputStyle} type="password" placeholder="Client Secret"
+                value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} disabled={busy} />
+            </div>
+          )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <button
+              onClick={signIn}
+              disabled={busy}
+              className="px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+              style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)', border: 'none', opacity: busy ? 0.6 : 1 }}
+            >
+              {needKeys ? 'Save keys and sign in with Google' : linked ? 'Sign in again' : 'Sign in with Google'}
+            </button>
+            {!needKeys && (
+              <button
+                onClick={() => setChangeKeys(true)}
+                disabled={busy}
+                style={{ background: 'transparent', border: 'none', padding: 0, fontSize: 11, color: 'var(--color-text-tertiary)', textDecoration: 'underline', cursor: 'pointer' }}
+              >
+                Change keys
+              </button>
+            )}
+          </div>
+          {status && <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginTop: 8 }}>{status}</div>}
+          {error && <div style={{ fontSize: 12, color: 'var(--color-error, #ef4444)', marginTop: 8 }}>{error}</div>}
+        </>
+      )}
+    </section>
+  );
+}
+
 function DataSourcesSection() {
   const cachedConnectors = useAppStore((s) => s.cachedConnectors);
   const setCachedConnectors = useAppStore((s) => s.setCachedConnectors);
@@ -1037,7 +1155,7 @@ function DataSourcesSection() {
   })();
 
   const connected = unifiedConnectors.filter((c) => c.connected);
-  const notConnectedBase = unifiedConnectors.filter((c) => !c.connected);
+  const notConnectedBase = unifiedConnectors.filter((c) => !c.connected && !GOOGLE_IDS.includes(c.connector_id));
   // Always show the upload card in the not-connected list (it has no backend connector)
   const uploadEntry = { connector_id: 'upload', display_name: 'Upload / Paste', connected: false, chunks: 0, auth_type: 'local' };
   const notConnected = notConnectedBase.some((c) => c.connector_id === 'upload')
@@ -1072,6 +1190,7 @@ function DataSourcesSection() {
 
   return (
     <div className="flex flex-col gap-5">
+      <GoogleSignInCard onLinked={() => { loadConnectors(); loadSyncStatuses(); }} />
       {/* Connected sources */}
       {connected.length > 0 && (
         <section>

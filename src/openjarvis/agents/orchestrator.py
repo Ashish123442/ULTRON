@@ -36,6 +36,13 @@ _ULTRON_TOOL_WORDS = (
     "execute", "code", "coding", "program", "script", "python", "calculate",
     "compute", "file", "folder", "directory", "read", "open", "command",
     "terminal", "shell", "cmd", "powershell", "tool",
+    # linked accounts (email, calendar, contacts, drive, notes, code hosting)
+    "email", "mail", "gmail", "inbox", "message", "attachment", "find",
+    "who sent", "sent me", "calendar", "event", "meeting", "appointment",
+    "schedule", "agenda", "contact", "phone number", "drive", "document",
+    "doc", "sheet", "spreadsheet", "task", "reminder", "github", "repo",
+    "repository", "notion", "note", "outlook", "dropbox", "slack",
+    "obsidian", "knowledge", "my data", "my account",
 )
 _ULTRON_TOOL_RE = re.compile(
     r"\b(?:" + "|".join(w.replace(" ", r"\s*") for w in _ULTRON_TOOL_WORDS)
@@ -46,6 +53,166 @@ _ULTRON_TOOL_RE = re.compile(
 
 def _ultron_wants_tools(text: str) -> bool:
     return bool(_ULTRON_TOOL_RE.search(text or ""))
+
+
+def _ultron_add_knowledge_tool(tools):
+    """Give the chat agent the knowledge_search tool when synced data exists."""
+    try:
+        have = set()
+        for t in (tools or []):
+            try:
+                have.add(str(t.spec.name))
+            except Exception:
+                pass
+        if "knowledge_search" in have:
+            return tools
+        from pathlib import Path
+
+        from openjarvis.core.config import DEFAULT_CONFIG_DIR
+
+        db = Path(DEFAULT_CONFIG_DIR) / "knowledge.db"
+        if not db.exists():
+            return tools
+        from openjarvis.connectors.retriever import TwoStageRetriever
+        from openjarvis.connectors.store import KnowledgeStore
+        from openjarvis.tools.knowledge_search import KnowledgeSearchTool
+
+        store = KnowledgeStore(str(db))
+        return list(tools or []) + [KnowledgeSearchTool(retriever=TwoStageRetriever(store))]
+    except Exception:
+        logger.warning("ULTRON: could not attach knowledge_search", exc_info=True)
+        return tools
+
+
+# ---- ULTRON direct lookup: code searches linked accounts, the model only summarises ----
+_ULTRON_GROUPS = (
+    ("email", re.compile(r"\b(?:e-?mails?|mails?|gmail|inbox)\b", re.I), "(kc.source LIKE '%mail%' OR kc.source = 'outlook')"),
+    ("calendar", re.compile(r"\b(?:calendar|events?|meetings?|appointments?|agenda|schedule)\b", re.I), "kc.source LIKE '%calendar%'"),
+    ("contact", re.compile(r"\b(?:contacts?|phone\s*numbers?)\b", re.I), "kc.source LIKE '%contact%'"),
+    ("drive", re.compile(r"\b(?:drive|documents?|docs?|sheets?|spreadsheets?)\b", re.I), "kc.source LIKE '%drive%'"),
+)
+_ULTRON_LATEST_RE = re.compile(r"\b(?:latest|last|newest|most\s+recent|recent|recently|new)\b", re.I)
+_ULTRON_STOP = frozenset((
+    "a an the and or of to in on at for from by with about any all me my mine i you your is are was were be been do does did "
+    "have has had can could would should will what whats which who whom whose when where why how find show get tell give check "
+    "look see search please hey hi hello ultron sir mr singh there that this these those it its into out up down over under "
+    "latest last newest most recent recently new newly one ones some one first second today tomorrow yesterday week month year "
+    "email emails mail mails gmail inbox message messages sent send received receive got read calendar event events meeting "
+    "meetings appointment appointments agenda schedule contact contacts phone number numbers drive document documents doc docs "
+    "sheet sheets spreadsheet spreadsheets saying says said regarding re fw fwd"
+).split())
+
+
+def _ultron_fmt_time(ts):
+    try:
+        from datetime import datetime
+
+        dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+        return dt.astimezone().strftime("%a %d %b %Y %H:%M")
+    except Exception:
+        return str(ts)
+
+
+def _ultron_direct_lookup(text):
+    """Return a results block for account questions, or None to use the normal path."""
+    try:
+        group = None
+        for name, rx, clause in _ULTRON_GROUPS:
+            if rx.search(text or ""):
+                group = (name, clause)
+                break
+        if group is None:
+            return None
+        from pathlib import Path
+
+        from openjarvis.core.config import DEFAULT_CONFIG_DIR
+
+        db = Path(DEFAULT_CONFIG_DIR) / "knowledge.db"
+        if not db.exists():
+            return None
+        import sqlite3
+        from datetime import datetime, timezone
+
+        name, clause = group
+        latest = bool(_ULTRON_LATEST_RE.search(text))
+        terms = [t for t in re.findall(r"\w+", (text or "").lower()) if len(t) > 1 and t not in _ULTRON_STOP]
+        terms = terms[:6]
+        cols = "kc.doc_id, kc.title, kc.author, kc.timestamp, kc.url, kc.content, kc.source"
+        conn = sqlite3.connect(str(db), timeout=10)
+        try:
+            rows = []
+            if terms:
+                for joiner in (" ", " OR "):
+                    q = joiner.join('"%s"' % t for t in terms)
+                    rows = conn.execute(
+                        "SELECT " + cols + ", abs(bm25(knowledge_fts)) AS score FROM knowledge_fts "
+                        "JOIN knowledge_chunks kc ON knowledge_fts.rowid = kc.rowid "
+                        "WHERE knowledge_fts MATCH ? AND kc.deleted_at IS NULL AND " + clause +
+                        " ORDER BY score DESC LIMIT 80",
+                        (q,),
+                    ).fetchall()
+                    if rows:
+                        break
+            else:
+                if name == "calendar":
+                    now = datetime.now(timezone.utc).isoformat()
+                    rows = conn.execute(
+                        "SELECT " + cols + ", 0 FROM knowledge_chunks kc WHERE kc.deleted_at IS NULL AND "
+                        + clause + " AND kc.timestamp >= ? ORDER BY kc.timestamp ASC LIMIT 40",
+                        (now,),
+                    ).fetchall()
+                if not rows:
+                    rows = conn.execute(
+                        "SELECT " + cols + ", 0 FROM knowledge_chunks kc WHERE kc.deleted_at IS NULL AND "
+                        + clause + " ORDER BY kc.timestamp DESC LIMIT 40"
+                    ).fetchall()
+        finally:
+            conn.close()
+
+        seen = set()
+        items = []
+        for doc_id, title, author, ts, url, content, source, _score in rows:
+            key = doc_id or url or title
+            if key in seen:
+                continue
+            seen.add(key)
+            items.append((title or "", author or "", ts or "", url or "", (content or ""), source or ""))
+        if latest and terms:
+            items.sort(key=lambda r: r[2], reverse=True)
+        limit = 3 if latest else 4
+        items = items[:limit]
+        if not items:
+            return "Ultron searched the linked accounts and found nothing matching."
+        out = []
+        for i, (title, author, ts, url, content, source) in enumerate(items, 1):
+            preview = " ".join(content.split())[:300]
+            out.append(
+                "%d. %s | from/by: %s | date: %s | source: %s | link: %s\n   %s"
+                % (i, title or "(no title)", author or "-", _ultron_fmt_time(ts), source, url or "-", preview)
+            )
+        return "\n".join(out)
+    except Exception:
+        logger.warning("ULTRON: direct lookup failed", exc_info=True)
+        return None
+
+
+def _ultron_inject_results(messages, block):
+    """Append the search results to the last user message."""
+    try:
+        from dataclasses import replace
+
+        for idx in range(len(messages) - 1, -1, -1):
+            if messages[idx].role == Role.USER:
+                extra = (
+                    "\n\n[Ultron searched Mr. Singh's linked accounts. Results:\n" + block +
+                    "\nAnswer using only these results. Give the sender, subject and date. "
+                    "If they do not contain the answer, say you did not find it. Do not invent anything.]"
+                )
+                messages[idx] = replace(messages[idx], content=(messages[idx].content or "") + extra)
+                return True
+    except Exception:
+        logger.warning("ULTRON: could not inject results", exc_info=True)
+    return False
 
 
 @AgentRegistry.register("orchestrator")
@@ -90,6 +257,7 @@ class OrchestratorAgent(ToolUsingAgent):
         rate_limiter: Optional[Any] = None,
         before_tool_call: Optional[Callable[[str, dict[str, Any]], bool]] = None,
     ) -> None:
+        tools = _ultron_add_knowledge_tool(tools)
         super().__init__(
             engine,
             model,
@@ -381,6 +549,10 @@ class OrchestratorAgent(ToolUsingAgent):
         openai_tools = self._executor.get_openai_tools() if self._tools else []
         # ULTRON tool gate: offer tools only when the message asks for them.
         if openai_tools and not _ultron_wants_tools(input):
+            openai_tools = []
+        # ULTRON direct lookup: code searches linked accounts, model only summarises.
+        _ultron_block = _ultron_direct_lookup(input)
+        if _ultron_block is not None and _ultron_inject_results(messages, _ultron_block):
             openai_tools = []
 
         all_tool_results: list[ToolResult] = []

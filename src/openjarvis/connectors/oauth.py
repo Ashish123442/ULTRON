@@ -77,7 +77,7 @@ OAUTH_PROVIDERS: Dict[str, OAuthProvider] = {
         scopes=GOOGLE_ALL_SCOPES,
         setup_url="https://console.cloud.google.com/apis/credentials",
         setup_hint="Create an OAuth 2.0 Client ID (Desktop app type)",
-        extra_auth_params={"access_type": "offline", "prompt": "consent"},
+        extra_auth_params={"access_type": "offline", "prompt": "consent select_account"},
         connector_ids=(
             "gdrive",
             "gcalendar",
