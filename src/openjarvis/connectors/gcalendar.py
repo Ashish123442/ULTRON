@@ -348,9 +348,9 @@ class GCalendarConnector(BaseConnector):
         )
         calendars: List[Dict[str, Any]] = calendars_resp.get("items", [])
 
-        # Default to 24 hours ago so we don't dump the entire calendar history
+        # ULTRON: the first sync reaches back 12 months so past events can be searched
         if since is None:
-            since = datetime.now() - timedelta(days=1)
+            since = datetime.now() - timedelta(days=365)
         time_min = since.strftime("%Y-%m-%dT%H:%M:%SZ")
 
         synced = 0

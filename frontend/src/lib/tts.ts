@@ -74,6 +74,29 @@ function teardown(): void {
   }
 }
 
+// ULTRON: split a reply into pieces so speech can start after the first sentence.
+export function splitForSpeech(text: string): string[] {
+  const clean = text.trim();
+  if (clean.length <= 140) return [clean];
+  const sentences = clean.split(/(?<=[.!?])\s+/).filter((s) => s.length > 0);
+  const out: string[] = [];
+  let current = '';
+  for (const s of sentences) {
+    if (out.length === 0 && current === '') {
+      out.push(s); // first piece = first sentence alone, for the fastest start
+      continue;
+    }
+    if (current && current.length + s.length + 1 > 220) {
+      out.push(current);
+      current = s;
+    } else {
+      current = current ? current + ' ' + s : s;
+    }
+  }
+  if (current) out.push(current);
+  return out;
+}
+
 export const useTtsStore = create<TtsStore>((set, get) => ({
   state: 'idle',
   speakingId: null,
@@ -112,29 +135,7 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
     const ac = new AbortController();
     controller = ac;
 
-    try {
-      const blob = await synthesizeSpeech(trimmed, { signal: ac.signal });
-      if (mine !== token) return;
-
-      const url = URL.createObjectURL(blob);
-      objectUrl = url;
-      const el = new Audio(url);
-      audio = el;
-
-      el.onended = () => {
-        if (mine !== token) return;
-        teardown();
-        set({ state: 'idle', speakingId: null });
-      };
-      el.onerror = () => {
-        if (mine !== token) return;
-        teardown();
-        set({ state: 'idle', speakingId: null, error: 'Playback failed', errorId: id });
-      };
-
-      await el.play();
-      if (mine === token) set({ state: 'speaking', speakingId: id });
-    } catch (err) {
+    const handleErr = (err: unknown) => {
       if (mine !== token) return;
       if (err instanceof DOMException && err.name === 'AbortError') return;
       teardown();
@@ -144,6 +145,46 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
         error: err instanceof Error ? err.message : 'Speech synthesis failed',
         errorId: id,
       });
+    };
+
+    try {
+      // ULTRON: speak piece by piece. While piece N plays, piece N+1 is already being made.
+      const chunks = splitForSpeech(trimmed);
+      let pending: Promise<Blob> = synthesizeSpeech(chunks[0], { signal: ac.signal });
+      const playChunk = async (i: number): Promise<void> => {
+        const blob = await pending;
+        if (mine !== token) return;
+        if (i + 1 < chunks.length) {
+          pending = synthesizeSpeech(chunks[i + 1], { signal: ac.signal });
+          pending.catch(() => {});
+        }
+        const url = URL.createObjectURL(blob);
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+        objectUrl = url;
+        const el = new Audio(url);
+        audio = el;
+
+        el.onended = () => {
+          if (mine !== token) return;
+          if (i + 1 < chunks.length) {
+            playChunk(i + 1).catch(handleErr);
+          } else {
+            teardown();
+            set({ state: 'idle', speakingId: null });
+          }
+        };
+        el.onerror = () => {
+          if (mine !== token) return;
+          teardown();
+          set({ state: 'idle', speakingId: null, error: 'Playback failed', errorId: id });
+        };
+
+        await el.play();
+        if (mine === token) set({ state: 'speaking', speakingId: id });
+      };
+      await playChunk(0);
+    } catch (err) {
+      handleErr(err);
     }
   },
 
