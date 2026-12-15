@@ -113,6 +113,28 @@ def _ultron_fmt_time(ts):
         return str(ts)
 
 
+def _ultron_ts_key(ts):
+    """Sortable UTC value for a timestamp string (handles mixed time zones)."""
+    try:
+        from datetime import datetime, timezone
+
+        dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except Exception:
+        return 0.0
+
+
+_ULTRON_FROM_RE = re.compile(
+    r"\bfrom\s+(.+?)(?:\s+(?:about|regarding|re|on|with|saying|containing|that)\s+(.+))?$", re.I
+)
+
+
+def _ultron_words(s):
+    return [t for t in re.findall(r"\w+", (s or "").lower()) if len(t) > 1 and t not in _ULTRON_STOP]
+
+
 def _ultron_direct_lookup(text):
     """Return a results block for account questions, or None to use the normal path."""
     try:
@@ -135,20 +157,31 @@ def _ultron_direct_lookup(text):
 
         name, clause = group
         latest = bool(_ULTRON_LATEST_RE.search(text))
-        terms = [t for t in re.findall(r"\w+", (text or "").lower()) if len(t) > 1 and t not in _ULTRON_STOP]
-        terms = terms[:6]
-        cols = "kc.doc_id, kc.title, kc.author, kc.timestamp, kc.url, kc.content, kc.source"
+        m = _ULTRON_FROM_RE.search((text or "").strip().rstrip("?.! "))
+        sender = _ultron_words(m.group(1))[:3] if m else []
+        topic = _ultron_words(m.group(2))[:4] if (m and m.group(2)) else []
+        if sender:
+            terms = topic
+        else:
+            terms = _ultron_words(text)[:6]
+        cols = "kc.doc_id, kc.title, kc.author, kc.timestamp, kc.url, substr(kc.content,1,400), kc.source"
+        row_limit = 600 if latest else 80
         conn = sqlite3.connect(str(db), timeout=10)
         try:
             rows = []
-            if terms:
-                for joiner in (" ", " OR "):
-                    q = joiner.join('"%s"' % t for t in terms)
+            if sender or terms:
+                for joiner in (" AND ", " OR "):
+                    parts = []
+                    if sender:
+                        parts.append("author : (" + joiner.join('"%s"' % t for t in sender) + ")")
+                    if terms:
+                        parts.append("(" + " OR ".join('"%s"' % t for t in terms) + ")")
+                    q = " AND ".join(parts)
                     rows = conn.execute(
                         "SELECT " + cols + ", abs(bm25(knowledge_fts)) AS score FROM knowledge_fts "
                         "JOIN knowledge_chunks kc ON knowledge_fts.rowid = kc.rowid "
                         "WHERE knowledge_fts MATCH ? AND kc.deleted_at IS NULL AND " + clause +
-                        " ORDER BY score DESC LIMIT 80",
+                        " ORDER BY score DESC LIMIT " + str(row_limit),
                         (q,),
                     ).fetchall()
                     if rows:
@@ -164,7 +197,7 @@ def _ultron_direct_lookup(text):
                 if not rows:
                     rows = conn.execute(
                         "SELECT " + cols + ", 0 FROM knowledge_chunks kc WHERE kc.deleted_at IS NULL AND "
-                        + clause + " ORDER BY kc.timestamp DESC LIMIT 40"
+                        + clause + " ORDER BY kc.timestamp DESC LIMIT 200"
                     ).fetchall()
         finally:
             conn.close()
@@ -177,20 +210,29 @@ def _ultron_direct_lookup(text):
                 continue
             seen.add(key)
             items.append((title or "", author or "", ts or "", url or "", (content or ""), source or ""))
-        if latest and terms:
-            items.sort(key=lambda r: r[2], reverse=True)
-        limit = 3 if latest else 4
+        if latest or (not terms and not sender):
+            if name == "calendar" and not terms and not sender:
+                pass
+            else:
+                items.sort(key=lambda r: _ultron_ts_key(r[2]), reverse=True)
+        limit = 2 if (latest and sender) else (3 if latest else 4)
         items = items[:limit]
+        who = " ".join(sender)
         if not items:
+            if sender:
+                return "Ultron searched the linked accounts and found no email sent by %s." % who
             return "Ultron searched the linked accounts and found nothing matching."
+        head = ""
+        if sender:
+            head = "These are emails sent BY %s, newest first. Item 1 is the latest.\n" % who
         out = []
         for i, (title, author, ts, url, content, source) in enumerate(items, 1):
             preview = " ".join(content.split())[:300]
             out.append(
-                "%d. %s | from/by: %s | date: %s | source: %s | link: %s\n   %s"
-                % (i, title or "(no title)", author or "-", _ultron_fmt_time(ts), source, url or "-", preview)
+                "%d. Subject: %s | Sender: %s | Date: %s | Source: %s | Link: %s\n   Text: %s"
+                % (i, title or "(no subject)", author or "-", _ultron_fmt_time(ts), source, url or "-", preview)
             )
-        return "\n".join(out)
+        return head + "\n".join(out)
     except Exception:
         logger.warning("ULTRON: direct lookup failed", exc_info=True)
         return None
@@ -205,7 +247,7 @@ def _ultron_inject_results(messages, block):
             if messages[idx].role == Role.USER:
                 extra = (
                     "\n\n[Ultron searched Mr. Singh's linked accounts. Results:\n" + block +
-                    "\nAnswer using only these results. Give the sender, subject and date. "
+                    "\nAnswer using only these results. Use the Sender, Subject and Date exactly as written. Item 1 is the newest. "
                     "If they do not contain the answer, say you did not find it. Do not invent anything.]"
                 )
                 messages[idx] = replace(messages[idx], content=(messages[idx].content or "") + extra)
