@@ -32,8 +32,8 @@ BASS = 0.55
 BASS_HZ = 140
 CLARITY = 0.5
 SUB = 0.15
-RING_MIX = 0.14
-COMB_FB = 0.38
+RING_MIX = 0.05
+COMB_FB = 0.15
 DRIVE = 1.2
 SPEED = 1.005  # 0.5% faster than Piper's natural pace
 
