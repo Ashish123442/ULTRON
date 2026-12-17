@@ -77,16 +77,14 @@ function teardown(): void {
 // ULTRON: split a reply into pieces so speech can start after the first sentence.
 export function splitForSpeech(text: string): string[] {
   const clean = text.trim();
-  if (clean.length <= 140) return [clean];
+  if (clean.length <= 220) return [clean];
   const sentences = clean.split(/(?<=[.!?])\s+/).filter((s) => s.length > 0);
   const out: string[] = [];
   let current = '';
   for (const s of sentences) {
-    if (out.length === 0 && current === '') {
-      out.push(s); // first piece = first sentence alone, for the fastest start
-      continue;
-    }
-    if (current && current.length + s.length + 1 > 220) {
+    // first piece about 140 characters (quick start), later pieces about 400 (smoother speech)
+    const limit = out.length === 0 ? 140 : 400;
+    if (current && current.length + s.length + 1 > limit) {
       out.push(current);
       current = s;
     } else {

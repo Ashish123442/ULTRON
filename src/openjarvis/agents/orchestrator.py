@@ -257,6 +257,31 @@ def _ultron_inject_results(messages, block):
     return False
 
 
+def _ultron_assist_handle(text):
+    """Briefing / add-event handler (ultron_assist.py). Returns text for the model or None."""
+    try:
+        from openjarvis.ultron_assist import handle
+
+        return handle(text)
+    except Exception:
+        logger.warning("ULTRON: assistant handler unavailable", exc_info=True)
+        return None
+
+
+def _ultron_append_to_user(messages, extra):
+    """Append *extra* to the last user message."""
+    try:
+        from dataclasses import replace
+
+        for idx in range(len(messages) - 1, -1, -1):
+            if messages[idx].role == Role.USER:
+                messages[idx] = replace(messages[idx], content=(messages[idx].content or "") + extra)
+                return True
+    except Exception:
+        logger.warning("ULTRON: could not append assistant facts", exc_info=True)
+    return False
+
+
 @AgentRegistry.register("orchestrator")
 class OrchestratorAgent(ToolUsingAgent):
     """Multi-turn agent that routes between tools and the LLM.
@@ -593,9 +618,13 @@ class OrchestratorAgent(ToolUsingAgent):
         if openai_tools and not _ultron_wants_tools(input):
             openai_tools = []
         # ULTRON direct lookup: code searches linked accounts, model only summarises.
-        _ultron_block = _ultron_direct_lookup(input)
-        if _ultron_block is not None and _ultron_inject_results(messages, _ultron_block):
+        _ultron_extra = _ultron_assist_handle(input)
+        if _ultron_extra and _ultron_append_to_user(messages, _ultron_extra):
             openai_tools = []
+        else:
+            _ultron_block = _ultron_direct_lookup(input)
+            if _ultron_block is not None and _ultron_inject_results(messages, _ultron_block):
+                openai_tools = []
 
         all_tool_results: list[ToolResult] = []
         turns = 0
