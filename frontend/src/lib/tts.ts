@@ -77,18 +77,39 @@ function teardown(): void {
 // ULTRON: split a reply into pieces so speech can start after the first sentence.
 export function splitForSpeech(text: string): string[] {
   const clean = text.trim();
-  if (clean.length <= 220) return [clean];
+  if (clean.length <= 120) return [clean];
+  // Even pieces: while one piece plays the next is made, and an engine slightly slower than
+  // real time only leaves a gap about as long as the difference in size between neighbours.
+  const MAX_PIECE = 110;
+  const FIRST_PIECE = 85;
   const sentences = clean.split(/(?<=[.!?])\s+/).filter((s) => s.length > 0);
+  const parts: string[] = [];
+  for (const s of sentences) {
+    if (s.length <= MAX_PIECE + 20) {
+      parts.push(s);
+      continue;
+    }
+    // a long sentence: cut it at commas, semicolons or colons
+    let cur = '';
+    for (const bit of s.split(/(?<=[,;:])\s+/)) {
+      if (cur && cur.length + bit.length + 1 > MAX_PIECE) {
+        parts.push(cur);
+        cur = bit;
+      } else {
+        cur = cur ? cur + ' ' + bit : bit;
+      }
+    }
+    if (cur) parts.push(cur);
+  }
   const out: string[] = [];
   let current = '';
-  for (const s of sentences) {
-    // first piece about 140 characters (quick start), later pieces about 400 (smoother speech)
-    const limit = out.length === 0 ? 140 : 400;
-    if (current && current.length + s.length + 1 > limit) {
+  for (const p of parts) {
+    const limit = out.length === 0 ? FIRST_PIECE : MAX_PIECE;
+    if (current && current.length + p.length + 1 > limit) {
       out.push(current);
-      current = s;
+      current = p;
     } else {
-      current = current ? current + ' ' + s : s;
+      current = current ? current + ' ' + p : p;
     }
   }
   if (current) out.push(current);

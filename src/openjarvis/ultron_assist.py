@@ -656,6 +656,177 @@ def _handle_yes(now: datetime) -> Optional[str]:
 
 
 # ---------------------------------------------------------------------------
+# Spoken morning briefing (used by the start-up greeting)
+# ---------------------------------------------------------------------------
+
+_WMO_ADJ = {
+    "clear": "clear", "mostly clear": "mostly clear", "overcast": "overcast", "foggy": "foggy",
+    "drizzle": "drizzly", "rain": "rainy", "snow": "snowy", "showers": "showery",
+    "thunderstorms": "stormy", "mixed conditions": "mixed",
+}
+
+
+def _plural(n: int, one: str, many: str) -> str:
+    return one if n == 1 else many
+
+
+def _list_names(names: List[str], limit: int = 3) -> str:
+    shown = names[:limit]
+    more = len(names) - len(shown)
+    text = ", ".join(shown[:-1]) + (" and " if len(shown) > 1 else "") + shown[-1] if shown else ""
+    return text + (", and %d more" % more if more > 0 else "")
+
+
+def _spoken_weather() -> str:
+    r = httpx.get(
+        _METEO,
+        params={
+            "latitude": LATITUDE, "longitude": LONGITUDE, "timezone": TZ_NAME, "forecast_days": 1,
+            "current": "temperature_2m",
+            "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code",
+        },
+        timeout=_TIMEOUT,
+    )
+    r.raise_for_status()
+    j = r.json()
+    d, now_t = j["daily"], j.get("current", {}).get("temperature_2m")
+    adj = _WMO_ADJ.get(_wmo(d["weather_code"][0]), "mixed")
+    out = "Right now it is %d degrees in %s. " % (round(now_t), PLACE) if now_t is not None else ""
+    out += "Today looks %s, with a high of %d and a low of %d." % (adj, round(d["temperature_2m_max"][0]), round(d["temperature_2m_min"][0]))
+    chance = (d.get("precipitation_probability_max") or [0])[0] or 0
+    if chance >= 30:
+        out += " There is a %d percent chance of rain." % chance
+    return out
+
+
+def _spoken_calendar(token: str, now: datetime) -> str:
+    tz = now.tzinfo
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    evs = _events_between(token, midnight, midnight + timedelta(days=1))
+    evs.sort(key=lambda e: (_event_start(e, tz)[0] or midnight, not _event_start(e, tz)[1]))
+    items: List[str] = []
+    for e in evs:
+        st, all_day = _event_start(e, tz)
+        title = e.get("summary") or "an event"
+        if all_day:
+            items.append("%s, all day" % title)
+            continue
+        end = _parse_dt(e.get("end", {}).get("dateTime", ""), tz)
+        if end is not None and end < now:
+            continue  # already over
+        items.append("at %s, %s" % (_clock(st), title) if st else title)
+    if not items:
+        return "Your calendar is clear for the rest of today."
+    shown = items[:6]
+    more = len(items) - len(shown)
+    return "You have %d %s on today: %s%s." % (
+        len(items), _plural(len(items), "thing", "things"), "; ".join(shown),
+        "; and %d more" % more if more > 0 else "")
+
+
+def _spoken_upcoming(token: str, now: datetime) -> str:
+    tz = now.tzinfo
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    evs = _events_between(token, midnight + timedelta(days=1), midnight + timedelta(days=4))
+    evs.sort(key=lambda e: _event_start(e, tz)[0] or midnight)
+    items: List[str] = []
+    for e in evs:
+        st, all_day = _event_start(e, tz)
+        if st is None:
+            continue
+        title = e.get("summary") or "an event"
+        day = st.strftime("%A")
+        items.append("%s, %s" % (day, title) if all_day else "%s at %s, %s" % (day, _clock(st), title))
+    if not items:
+        return ""
+    return "Coming up: %s." % "; ".join(items[:3])
+
+
+def _spoken_tasks(token: str, today: date) -> str:
+    lists = _api_get(token, f"{_TASKS}/users/@me/lists", {"maxResults": 20}).get("items", [])
+    overdue: List[str] = []
+    due_today: List[str] = []
+    for tl in lists:
+        data = _api_get(
+            token, f"{_TASKS}/lists/{quote(tl['id'], safe='')}/tasks",
+            {"showCompleted": "false", "showHidden": "false", "maxResults": 100},
+        )
+        for t in data.get("items", []):
+            title = (t.get("title") or "").strip()
+            due = t.get("due")
+            if not title or t.get("status") == "completed" or not due:
+                continue
+            try:
+                dd = datetime.strptime(due[:10], "%Y-%m-%d").date()
+            except ValueError:
+                continue
+            if dd < today:
+                overdue.append(title)
+            elif dd == today:
+                due_today.append(title)
+    parts = []
+    if due_today:
+        parts.append("You have %d %s due today: %s." % (len(due_today), _plural(len(due_today), "task", "tasks"), _list_names(due_today)))
+    if overdue:
+        parts.append("%d %s overdue: %s." % (len(overdue), _plural(len(overdue), "task is", "tasks are"), _list_names(overdue)))
+    return " ".join(parts)
+
+
+def _spoken_mail(token: str) -> str:
+    data = _api_get(
+        token, f"{_GMAIL}/messages",
+        {"q": "is:unread in:inbox category:primary newer_than:3d", "maxResults": 5},
+    )
+    ids = [m["id"] for m in data.get("messages", [])]
+    if not ids:
+        return ""
+    total = max(data.get("resultSizeEstimate", len(ids)), len(ids))
+
+    def sender(mid: str) -> str:
+        m = _api_get(token, f"{_GMAIL}/messages/{mid}", [("format", "metadata"), ("metadataHeaders", "From")])
+        h = {x["name"].lower(): x["value"] for x in m.get("payload", {}).get("headers", [])}
+        return _clean_sender(h.get("from", ""))
+
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        names = list(ex.map(sender, ids))
+    uniq = list(dict.fromkeys(names))[:3]
+    return "You have %s unread %s in your main inbox, the latest from %s." % (
+        "one" if total == 1 else "about %d" % total, _plural(total, "email", "emails"), _list_names(uniq))
+
+
+def spoken_briefing(now: Optional[datetime] = None) -> str:
+    """A short spoken briefing for the start-up greeting. Empty when nothing could be read."""
+    now = now or _now()
+
+    def job(fn, *args):
+        try:
+            return fn(*args), None
+        except Exception as exc:
+            logger.warning("ULTRON spoken briefing: %s failed", getattr(fn, "__name__", "part"), exc_info=True)
+            return "", exc
+
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        f_wx = ex.submit(job, _spoken_weather)
+        f_cal = ex.submit(job, lambda: _g(lambda t: _spoken_calendar(t, now)))
+        f_up = ex.submit(job, lambda: _g(lambda t: _spoken_upcoming(t, now)))
+        f_tasks = ex.submit(job, lambda: _g(lambda t: _spoken_tasks(t, now.date())))
+        f_mail = ex.submit(job, lambda: _g(lambda t: _spoken_mail(t)))
+        wx, wx_err = f_wx.result()
+        cal, cal_err = f_cal.result()
+        up, _e1 = f_up.result()
+        tasks, _e2 = f_tasks.result()
+        mail, _e3 = f_mail.result()
+    if cal_err is not None:
+        if not (wx or up or tasks or mail):
+            return ""  # probably offline or not signed in: stay quiet rather than complain at start-up
+        cal = "I could not read your calendar just now."
+    parts = [p for p in (wx, cal, up, tasks, mail) if p]
+    if not parts:
+        return ""
+    return " ".join(["Today is %s." % now.strftime("%A, %d %B").replace(" 0", " ")] + parts)
+
+
+# ---------------------------------------------------------------------------
 # Entry point used by the orchestrator
 # ---------------------------------------------------------------------------
 

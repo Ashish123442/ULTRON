@@ -1174,6 +1174,19 @@ async def synthesize_speech(request: Request, body: SpeechSynthesizeRequest):
     )
 
 
+@speech_router.get("/briefing")
+async def spoken_briefing_route():
+    """Return a short spoken morning briefing (empty text when nothing could be read)."""
+    try:
+        from openjarvis.ultron_assist import spoken_briefing
+
+        text = await asyncio.to_thread(spoken_briefing)
+    except Exception:
+        logger.exception("Spoken briefing failed")
+        text = ""
+    return {"text": text}
+
+
 @speech_router.get("/tts/health")
 async def tts_health(request: Request):
     """Report whether voice output is available, and with which voice."""

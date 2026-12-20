@@ -266,6 +266,10 @@ class KokoroTTSBackend(TTSBackend):
         import soundfile as sf
 
         lang_code = self._lang_for_voice(voice_id)
+        # Ultron: say symbols, units, times and titles as words (shared with the Piper voice)
+        from openjarvis.speech.piper_ultron_tts import speakable
+
+        text = speakable(text)
         # Ultron: force the pronunciation of the name instead of spelling it
         text = re.sub(r"\bultron\b", "[Ultron](/\u02c8\u028clt\u0279\u0251n/)", text, flags=re.IGNORECASE)
         with self._pipeline_lock:
