@@ -239,6 +239,10 @@ def _ultron_direct_lookup(text):
             clause = "(%s) AND ultron_acct(kc.metadata, kc.source) = '%s'" % (
                 clause, account_name.replace("'", "''"))
         latest = bool(_ULTRON_LATEST_RE.search(text))
+        if latest or re.search(r"\btoday\b", text, re.I):
+            from openjarvis.ultron_autosync import refresh_now
+
+            refresh_now("gcalendar" if name == "calendar" else "gmail")
         m = _ULTRON_FROM_RE.search((text or "").strip().rstrip("?.! "))
         sender = _ultron_words(m.group(1))[:3] if m else []
         topic = _ultron_words(m.group(2))[:4] if (m and m.group(2)) else []

@@ -484,6 +484,11 @@ def create_app(
     app.include_router(analytics_router)
     include_all_routes(app)
 
+    # ULTRON: keep linked accounts up to date
+    from openjarvis.ultron_autosync import start_autosync
+
+    start_autosync()
+
     # Restore SendBlue channel bindings from database on startup
     _restore_sendblue_bindings(app)
 
