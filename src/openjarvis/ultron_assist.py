@@ -28,6 +28,8 @@ from urllib.parse import quote
 
 import httpx
 
+from openjarvis import ultron_mail
+
 logger = logging.getLogger(__name__)
 
 TZ_NAME = "Africa/Johannesburg"
@@ -346,7 +348,7 @@ def build_briefing(now: Optional[datetime] = None, full: bool = True, scope: str
                 lambda: _g(lambda t: _section_calendar(t, midnight + timedelta(days=1), midnight + timedelta(days=8), "COMING UP IN THE NEXT 7 DAYS (including birthdays)")),
             )
             jobs["tasks"] = ex.submit(_safe, "TASKS", lambda: _g(lambda t: _section_tasks(t, now.date())))
-            jobs["mail"] = ex.submit(_safe, "UNREAD EMAIL", lambda: _g(lambda t: _section_mail(t)))
+            jobs["mail"] = ex.submit(_safe, "EMAIL", ultron_mail.section)
             jobs["wx"] = ex.submit(_safe, "WEATHER", _section_weather)
         res = {k: f.result() for k, f in jobs.items()}
     head = "%s, %s." % (_day_name(now.date()), _clock(now))
@@ -810,7 +812,7 @@ def spoken_briefing(now: Optional[datetime] = None) -> str:
         f_cal = ex.submit(job, lambda: _g(lambda t: _spoken_calendar(t, now)))
         f_up = ex.submit(job, lambda: _g(lambda t: _spoken_upcoming(t, now)))
         f_tasks = ex.submit(job, lambda: _g(lambda t: _spoken_tasks(t, now.date())))
-        f_mail = ex.submit(job, lambda: _g(lambda t: _spoken_mail(t)))
+        f_mail = ex.submit(job, ultron_mail.spoken)
         wx, wx_err = f_wx.result()
         cal, cal_err = f_cal.result()
         up, _e1 = f_up.result()
@@ -837,6 +839,12 @@ _RULES_BRIEF = (
     "If a section says 'unavailable', say that part could not be checked. Do not invent anything.]"
 )
 _RULES_PLAIN = "Answer using only these facts. Keep times and titles exactly as written. Do not invent anything.]"
+
+
+_RULES_MAIL = (
+    "Tell him every urgent or important email listed, sender and subject, skipping none. "
+    "Then give the counts and the newest email if listed. Do not invent anything.]"
+)
 
 
 def handle(text: str) -> Optional[str]:
@@ -870,6 +878,9 @@ def handle(text: str) -> Optional[str]:
                 block = "NOT CREATED YET. So far: %s.\n%s" % (", ".join(got) or "nothing", ask)
                 return _HEADER % block + "Do not say anything was added.]"
             return _HEADER % create_event(req) + "]"
+        mail_facts = None if _CREATE_RE.search(t) else ultron_mail.question(t)
+        if mail_facts:
+            return _HEADER % mail_facts + _RULES_MAIL
         if _BRIEF_RE.search(t):
             return _HEADER % build_briefing(now, full=True) + _RULES_BRIEF
         if _DAY_RE.search(t) and not re.search(r"\b(?:news|tv|television|netflix|f1|formula|race|game|match|movie|movies|weather)\b", t, re.I):
