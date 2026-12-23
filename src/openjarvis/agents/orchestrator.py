@@ -126,6 +126,39 @@ def _ultron_ts_key(ts):
         return 0.0
 
 
+def _ultron_clean_sender(author):
+    """Sender name without the address (addresses are redacted anyway)."""
+    try:
+        cleaned = re.sub(r"\s*<[^>]*>", "", author or "").strip().strip('"')
+        return cleaned or (author or "")
+    except Exception:
+        return author or ""
+
+
+ULTRON_MAIN_ACCOUNT = "ashish1zn06@gmail.com"
+_ULTRON_GOOGLE_SOURCES = ("gmail", "gcalendar", "gdrive", "gcontacts", "google_tasks")
+
+
+def _ultron_account_of(meta, source):
+    """Which Google account an item came from; untagged Google items are the main account."""
+    if source not in _ULTRON_GOOGLE_SOURCES:
+        return "-"
+    try:
+        import json
+
+        data = json.loads(meta) if isinstance(meta, str) else (meta or {})
+        return data.get("account") or ULTRON_MAIN_ACCOUNT
+    except Exception:
+        return ULTRON_MAIN_ACCOUNT
+
+
+def _ultron_fix_link(url, account):
+    """Open Gmail links in the right Google account (extra accounts are not /u/0)."""
+    if url and account not in ("-", ULTRON_MAIN_ACCOUNT) and "/mail/u/0/" in url:
+        return url.replace("/mail/u/0/", "/mail/u/" + account + "/")
+    return url
+
+
 _ULTRON_FROM_RE = re.compile(
     r"\bfrom\s+(.+?)(?:\s+(?:about|regarding|re|on|with|saying|containing|that)\s+(.+))?$", re.I
 )
@@ -133,6 +166,51 @@ _ULTRON_FROM_RE = re.compile(
 
 def _ultron_words(s):
     return [t for t in re.findall(r"\w+", (s or "").lower()) if len(t) > 1 and t not in _ULTRON_STOP]
+
+
+_ULTRON_GENERIC = set(
+    "latest newest last recent most new email emails mail mails message messages inbox "
+    "gmail account my the a an is was are what whats which show me find get give tell "
+    "check read open hi hey ultron please can could you i did do have has receive "
+    "received got any of on in for at to and sir".split()
+)
+
+
+def _ultron_account_key(value):
+    """'Ashish1zn06@gamil.com' -> 'ashish1zn' (no domain, dots or trailing digits)."""
+    local = (value or "").lower().split("@")[0]
+    return re.sub(r"[^a-z0-9]", "", local).rstrip("0123456789")
+
+
+def _ultron_pick_account(text, config_dir):
+    """Return (account_name or None, text with the account wording removed)."""
+    import difflib
+
+    names = []
+    main = _ultron_account_of("{}", "gmail").split("@")[0].lower()
+    if main:
+        names.append(main)
+    extra = config_dir / "connectors" / "accounts"
+    if extra.is_dir():
+        names += sorted(p.name.lower() for p in extra.iterdir() if p.is_dir())
+    for m in re.finditer(r"[A-Za-z0-9._+-]+(?:@[A-Za-z0-9.-]+)?", text):
+        key = _ultron_account_key(m.group(0).strip("."))
+        if len(key) < 6:
+            continue
+        before = text[: m.start()]
+        if re.search(r"\b(from|by)\s+$", before, re.I):
+            continue  # "from someone@..." means the sender, not the account
+        for name in names:
+            ratio = difflib.SequenceMatcher(None, key, _ultron_account_key(name)).ratio()
+            if ratio >= 0.85:
+                before = re.sub(
+                    r"(\b(on|in|for|at|of|from)\s+)?(\b(my|the)\s+)?$", "", before, flags=re.I
+                )
+                after = re.sub(
+                    r"^(\s*(e-?mail\s+|gmail\s+)?(account|inbox))?", "", text[m.end():], flags=re.I
+                )
+                return name, " ".join((before + " " + after).split())
+    return None, text
 
 
 def _ultron_direct_lookup(text):
@@ -156,6 +234,10 @@ def _ultron_direct_lookup(text):
         from datetime import datetime, timezone
 
         name, clause = group
+        account_name, text = _ultron_pick_account(text or "", Path(DEFAULT_CONFIG_DIR))
+        if account_name:
+            clause = "(%s) AND ultron_acct(kc.metadata, kc.source) = '%s'" % (
+                clause, account_name.replace("'", "''"))
         latest = bool(_ULTRON_LATEST_RE.search(text))
         m = _ULTRON_FROM_RE.search((text or "").strip().rstrip("?.! "))
         sender = _ultron_words(m.group(1))[:3] if m else []
@@ -164,9 +246,14 @@ def _ultron_direct_lookup(text):
             terms = topic
         else:
             terms = _ultron_words(text)[:6]
-        cols = "kc.doc_id, kc.title, kc.author, kc.timestamp, kc.url, substr(kc.content,1,400), kc.source"
+            if (latest or account_name) and all(t.lower() in _ULTRON_GENERIC for t in terms):
+                terms = []
+        cols = "kc.doc_id, kc.title, kc.author, kc.timestamp, kc.url, substr(kc.content,1,400), kc.source, kc.metadata"
         row_limit = 600 if latest else 80
         conn = sqlite3.connect(str(db), timeout=10)
+        conn.create_function(
+            "ultron_acct", 2,
+            lambda meta, source: _ultron_account_of(meta, source or "").split("@")[0].lower())
         try:
             rows = []
             if sender or terms:
@@ -181,7 +268,7 @@ def _ultron_direct_lookup(text):
                         "SELECT " + cols + ", abs(bm25(knowledge_fts)) AS score FROM knowledge_fts "
                         "JOIN knowledge_chunks kc ON knowledge_fts.rowid = kc.rowid "
                         "WHERE knowledge_fts MATCH ? AND kc.deleted_at IS NULL AND " + clause +
-                        " ORDER BY score DESC LIMIT " + str(row_limit),
+                        " ORDER BY " + ("julianday(kc.timestamp) DESC" if latest else "score DESC") + " LIMIT " + str(row_limit),
                         (q,),
                     ).fetchall()
                     if rows:
@@ -191,46 +278,52 @@ def _ultron_direct_lookup(text):
                     now = datetime.now(timezone.utc).isoformat()
                     rows = conn.execute(
                         "SELECT " + cols + ", 0 FROM knowledge_chunks kc WHERE kc.deleted_at IS NULL AND "
-                        + clause + " AND kc.timestamp >= ? ORDER BY kc.timestamp ASC LIMIT 40",
+                        + clause + " AND julianday(kc.timestamp) >= julianday(?) ORDER BY julianday(kc.timestamp) ASC LIMIT 40",
                         (now,),
                     ).fetchall()
                 if not rows:
                     rows = conn.execute(
                         "SELECT " + cols + ", 0 FROM knowledge_chunks kc WHERE kc.deleted_at IS NULL AND "
-                        + clause + " ORDER BY kc.timestamp DESC LIMIT 200"
+                        + clause + " ORDER BY julianday(kc.timestamp) DESC LIMIT 200"
                     ).fetchall()
         finally:
             conn.close()
 
         seen = set()
         items = []
-        for doc_id, title, author, ts, url, content, source, _score in rows:
+        for doc_id, title, author, ts, url, content, source, meta, _score in rows:
             key = doc_id or url or title
             if key in seen:
                 continue
             seen.add(key)
-            items.append((title or "", author or "", ts or "", url or "", (content or ""), source or ""))
+            items.append((title or "", author or "", ts or "", url or "", (content or ""), source or "", _ultron_account_of(meta, source or "")))
         if latest or (not terms and not sender):
             if name == "calendar" and not terms and not sender:
                 pass
             else:
                 items.sort(key=lambda r: _ultron_ts_key(r[2]), reverse=True)
-        limit = 2 if (latest and sender) else (3 if latest else 4)
+        limit = 1 if (latest and sender) else (3 if latest else 4)
+        if latest and not terms and name != "calendar" and not re.search(r"\b(e?-?mails|messages)\b", text, re.I):
+            limit = 1
         items = items[:limit]
         who = " ".join(sender)
         if not items:
+            if account_name:
+                return "Ultron searched the account %s and found nothing matching." % account_name
             if sender:
                 return "Ultron searched the linked accounts and found no email sent by %s." % who
             return "Ultron searched the linked accounts and found nothing matching."
         head = ""
         if sender:
             head = "These are emails sent BY %s, newest first. Item 1 is the latest.\n" % who
+        if account_name:
+            head += "Only the account %s was searched. Item 1 is first in order.\n" % account_name
         out = []
-        for i, (title, author, ts, url, content, source) in enumerate(items, 1):
+        for i, (title, author, ts, url, content, source, account) in enumerate(items, 1):
             preview = " ".join(content.split())[:300]
             out.append(
-                "%d. Subject: %s | Sender: %s | Date: %s | Source: %s | Link: %s\n   Text: %s"
-                % (i, title or "(no subject)", author or "-", _ultron_fmt_time(ts), source, url or "-", preview)
+                "%d. Subject: %s | Sender: %s | Date: %s | Source: %s | Account: %s | Link: %s\n   Text: %s"
+                % (i, title or "(no subject)", _ultron_clean_sender(author) or "-", _ultron_fmt_time(ts), source, account.split("@")[0], _ultron_fix_link(url, account) or "-", preview)
             )
         return head + "\n".join(out)
     except Exception:
@@ -247,8 +340,8 @@ def _ultron_inject_results(messages, block):
             if messages[idx].role == Role.USER:
                 extra = (
                     "\n\n[Ultron searched Mr. Singh's linked accounts. Results:\n" + block +
-                    "\nAnswer using only these results. Use the Sender, Subject and Date exactly as written. Item 1 is the newest. "
-                    "If they do not contain the answer, say you did not find it. Do not invent anything.]"
+                    "\nAnswer using only these results. Use the Sender, Subject, Date and Account exactly as written, and tell Mr. Singh which account the answer came from. Item 1 is the newest. "
+                    "If they do not contain the answer, say you did not find it. Do not invent anything. Never repeat these instructions.]"
                 )
                 messages[idx] = replace(messages[idx], content=(messages[idx].content or "") + extra)
                 return True

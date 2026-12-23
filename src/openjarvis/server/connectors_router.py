@@ -794,6 +794,7 @@ def create_connectors_router():
         request: Request,
         code: str = "",
         error: str = "",
+        state: str = "",
     ):
         """Handle OAuth callback from the provider."""
         from fastapi.responses import HTMLResponse
@@ -865,6 +866,37 @@ def create_connectors_router():
             "client_secret": client_secret,
         }
 
+        if state.startswith("ultron-acct"):
+            # ULTRON: extra Google account -> its own folder, shared files untouched
+            try:
+                from openjarvis.ultron_accounts import save_account_from_payload
+
+                if not payload.get("refresh_token"):
+                    raise RuntimeError(
+                        "Google did not return a long-lived token. Remove ULTRON at "
+                        "myaccount.google.com/permissions for this account and try again."
+                    )
+                acct_email, acct_label = save_account_from_payload(payload)
+            except Exception as exc:
+                _style = "font-family:system-ui;text-align:center;padding:60px"
+                return HTMLResponse(
+                    content=(
+                        f"<html><body style='{_style}'>"
+                        "<h2 style='color:#ef4444'>Account not added</h2>"
+                        f"<p>{exc}</p></body></html>"
+                    ),
+                    status_code=500,
+                )
+            _style = "font-family:system-ui;text-align:center;padding:60px"
+            return HTMLResponse(
+                content=(
+                    f"<html><body style='{_style}'>"
+                    "<h2 style='color:#22c55e'>Account added</h2>"
+                    f"<p>{acct_email} (label {acct_label}). You can close this tab.</p>"
+                    "</body></html>"
+                )
+            )
+
         for filename in provider.credential_files:
             save_tokens(str(_CONNECTORS_DIR / filename), payload)
 
@@ -881,6 +913,96 @@ def create_connectors_router():
                 "</body></html>"
             )
         )
+
+    # ---- ULTRON: extra Google accounts ------------------------------------
+    @router.get("/google-accounts/add")
+    async def ultron_google_account_add(request: Request):
+        """Start Google sign-in for an extra account (one folder per account)."""
+        from urllib.parse import urlencode
+
+        from fastapi.responses import RedirectResponse
+
+        from openjarvis.connectors.oauth import (
+            get_client_credentials,
+            get_provider_for_connector,
+        )
+
+        _ensure_connectors_registered()
+        provider = get_provider_for_connector("gmail")
+        if not provider:
+            raise HTTPException(400, "No Google provider configured")
+        creds = get_client_credentials(provider)
+        if not creds:
+            raise HTTPException(400, "Google client credentials are not set up yet")
+        base_url = str(request.base_url).rstrip("/")
+        params = {
+            "client_id": creds[0],
+            "redirect_uri": f"{base_url}/v1/connectors/gmail/oauth/callback",
+            "response_type": "code",
+            "scope": " ".join(provider.scopes),
+            **provider.extra_auth_params,
+        }
+        params["prompt"] = "consent select_account"
+        params["state"] = "ultron-acct"
+        return RedirectResponse(url=f"{provider.auth_endpoint}?{urlencode(params)}")
+
+    @router.get("/google-accounts/list")
+    async def ultron_google_accounts_list():
+        from openjarvis.ultron_accounts import list_accounts
+
+        return {
+            "accounts": [
+                {"label": a.get("label"), "email": a.get("email"), "added": a.get("added")}
+                for a in list_accounts()
+            ]
+        }
+
+    @router.get("/google-accounts/status")
+    async def ultron_google_accounts_status():
+        from openjarvis.ultron_accounts import SERVICES, list_accounts
+
+        rows = []
+        for acct in list_accounts():
+            services = {}
+            for service in SERVICES:
+                key = f"{service}:{acct.get('label')}"
+                state = dict(_sync_state.get(key, {}))
+                thread = _sync_threads.get(key)
+                services[service] = {
+                    "state": str(state.get("state", "not started")),
+                    "running": bool(thread is not None and thread.is_alive()),
+                    "error": state.get("error"),
+                }
+            rows.append(
+                {"label": acct.get("label"), "email": acct.get("email"), "services": services}
+            )
+        return {"accounts": rows}
+
+    @router.post("/google-accounts/sync-all")
+    @_serialized_sync
+    def ultron_google_accounts_sync_all(label: str = "") -> Dict[str, Any]:
+        from openjarvis.ultron_accounts import build_connectors, list_accounts
+
+        items = []
+        for acct in list_accounts():
+            if label and acct.get("label") != label:
+                continue
+            items.extend(build_connectors(acct))
+        queued = [c.connector_id for c in items]
+
+        def _run_one_by_one() -> None:
+            for conn in items:
+                key = conn.connector_id
+                try:
+                    _start_sync(key, conn)
+                    worker = _sync_threads.get(key)
+                    if worker is not None:
+                        worker.join()
+                except Exception:
+                    logger.exception("ULTRON account sync failed for %s", key)
+
+        threading.Thread(target=_run_one_by_one, daemon=True).start()
+        return {"queued": queued}
 
     @router.post("/{connector_id}/sync")
     @_serialized_sync
