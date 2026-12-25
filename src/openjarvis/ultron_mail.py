@@ -184,7 +184,7 @@ def report(result):
     else:
         parts.append("NEW URGENT OR IMPORTANT EMAIL: none.")
     if result["other"]:
-        parts.append("OTHER NEW EMAIL: %d (%s). He can say 'read the rest'."
+                more = "\n\n%d more. Say read the rest again to hear them." % len(rest[15:]) if rest[15:] else ""
                      % (len(result["other"]), _counts(result["other"])))
     if result["newest"]:
         parts.append("NEWEST EMAIL OVERALL: " + _line(max(result["newest"], key=lambda m: m["ts"])))
