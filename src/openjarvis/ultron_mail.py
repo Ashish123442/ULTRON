@@ -153,7 +153,9 @@ def check(only=None, want_newest=False):
             result[key].sort(key=lambda m: m["ts"], reverse=True)
         if result["checked"]:
             state["seen"] = seen
-            state["rest"] = [_line(m) for m in result["other"]]
+            new = [_line(m) for m in result["other"]]
+            old = [x for x in state.get("rest", []) if x not in new]
+            state["rest"] = (new + old)[:100]
             _save(STATE, state)
     return result
 
@@ -227,7 +229,27 @@ _ASK_RE = re.compile(
 _OTHER_RE = re.compile(r"\b(?:from|about|to|send|write|draft|reply|delete|remove|compose|calendar)\b", re.I)
 
 
-def question(text):
+def _answer(result):
+    """The finished reply for an email question, written without the model."""
+    parts = []
+    if result["newest"]:
+        m = max(result["newest"], key=lambda x: x["ts"])
+        when = time.strftime("%a %d %b at %H:%M", time.localtime(m["ts"]))
+        parts.append("Your newest email, sir, is from %s on account %s, received %s: %s."
+                     % (m["sender"], m["account"], when, m["subject"].rstrip(".!?")))
+    if result["urgent"]:
+        parts.append("New urgent or important email (%d):\n%s"
+                     % (len(result["urgent"]), _numbered([_line(x) for x in result["urgent"]])))
+    else:
+        parts.append("No new urgent email.")
+    if result["other"]:
+        parts.append("Other new email: %s. Say read the rest to hear them." % _counts(result["other"]))
+    if result["failed"]:
+        parts.append("I could not check %s." % ", ".join(result["failed"]))
+    return "\n\n".join(parts)
+
+
+def question(text, plain=False):
     """Return facts for a general email question, or None for anything else."""
     if _REST_RE.search(text):
         with _lock:
@@ -250,4 +272,4 @@ def question(text):
     result = check(only=name, want_newest=True)
     if not result["checked"]:
         return None
-    return report(result)
+    return _answer(result) if plain else report(result)

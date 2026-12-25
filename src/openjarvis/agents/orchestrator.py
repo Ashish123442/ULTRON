@@ -379,6 +379,20 @@ def _ultron_append_to_user(messages, extra):
     return False
 
 
+def _ultron_mail_reply(text):
+    """A ready-made email answer, or None to carry on as normal."""
+    try:
+        from openjarvis import ultron_mail
+        from openjarvis.ultron_assist import _CREATE_RE
+
+        if _CREATE_RE.search(text or ""):
+            return None
+        return ultron_mail.question((text or "").strip(), plain=True)
+    except Exception:
+        logger.warning("ULTRON: direct email answer failed", exc_info=True)
+        return None
+
+
 @AgentRegistry.register("orchestrator")
 class OrchestratorAgent(ToolUsingAgent):
     """Multi-turn agent that routes between tools and the LLM.
@@ -701,6 +715,12 @@ class OrchestratorAgent(ToolUsingAgent):
         **kwargs: Any,
     ) -> AgentResult:
         self._emit_turn_start(input)
+
+        # ULTRON direct answer: email lists are written by code, not the model.
+        _ultron_reply = _ultron_mail_reply(input)
+        if _ultron_reply:
+            self._emit_turn_end(turns=1, content_length=len(_ultron_reply))
+            return AgentResult(content=_ultron_reply, tool_results=[], turns=1)
 
         # Build initial messages
         messages = self._build_messages(
