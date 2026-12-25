@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Tuple
 
@@ -133,6 +134,10 @@ def discover_engines(config: JarvisConfig) -> List[Tuple[str, InferenceEngine]]:
     # healthy.sort() below normalizes order, so completion order is
     # irrelevant and the result is identical to the serial version (#263).
     keys = list(EngineRegistry.keys())
+    # ULTRON: stay local. NVIDIA's public model list answers without a key,
+    # which would otherwise put their online models in Ultron's model list.
+    if not (os.environ.get("NIM_API_KEY") or os.environ.get("NIM_HOST")):
+        keys = [k for k in keys if k != "nim"]
 
     def _probe(key: str) -> Tuple[str, InferenceEngine] | None:
         try:
