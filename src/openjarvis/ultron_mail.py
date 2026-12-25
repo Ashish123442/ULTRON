@@ -184,7 +184,7 @@ def report(result):
     else:
         parts.append("NEW URGENT OR IMPORTANT EMAIL: none.")
     if result["other"]:
-                more = "\n\n%d more. Say read the rest again to hear them." % len(rest[15:]) if rest[15:] else ""
+        parts.append("OTHER NEW EMAIL: %d (%s). He can say 'read the rest'."
                      % (len(result["other"]), _counts(result["other"])))
     if result["newest"]:
         parts.append("NEWEST EMAIL OVERALL: " + _line(max(result["newest"], key=lambda m: m["ts"])))
@@ -259,7 +259,7 @@ def question(text, plain=False):
                 return "There are no more new emails to read."
             state["rest"] = rest[15:]
             _save(STATE, state)
-        more = "\n%d more. He can say 'read the rest' again." % len(rest[15:]) if rest[15:] else ""
+        more = "\n\n%d more. Say read the rest again to hear them." % len(rest[15:]) if rest[15:] else ""
         return "THE OTHER NEW EMAILS:\n" + _numbered(rest[:15]) + more
     if not _ASK_RE.search(text) and not re.search(r"\b(?:latest|newest)\b", text, re.I):
         return None
