@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -64,10 +65,15 @@ def _find(token, words, extra, latest):
     data = ua._api_get(token, ultron_mail.GMAIL + "/messages",
                        {"q": query.strip(), "maxResults": 10 if latest else LIMIT})
     out = []
-    for item in data.get("messages", []):  # newest first
-        m = ua._api_get(token, ultron_mail.GMAIL + "/messages/" + item["id"],
-                        [("format", "metadata"), ("metadataHeaders", "From"),
-                         ("metadataHeaders", "Subject")])
+
+    def details(item):
+        return item, ua._api_get(token, ultron_mail.GMAIL + "/messages/" + item["id"],
+                                 [("format", "metadata"), ("metadataHeaders", "From"),
+                                  ("metadataHeaders", "Subject")])
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        fetched = list(ex.map(details, data.get("messages", [])))  # newest first
+    for item, m in fetched:
         head = {x["name"].lower(): x["value"] for x in m.get("payload", {}).get("headers", [])}
         if not all(w in head.get("from", "").lower() for w in words):
             continue
