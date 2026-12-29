@@ -129,7 +129,7 @@ def reply(text):
         payload = {"message": {"raw": raw, "threadId": best["thread"]}}
         best["call"](lambda t: ua._api_post(t, ultron_mail.GMAIL + "/drafts", payload))
         when = time.strftime("%a %d %b at %H:%M", time.localtime(best["ts"]))
-        return ("Draft saved on account %s, sir. It has not been sent.\n\n"
+        return re.sub(r"\n+", "\n\n", "Draft saved on account %s, sir. It has not been sent.\n\n"
                 "To: %s\nSubject: %s\nReplying to their email of %s.\n\n%s%s"
                 % (best["account"], address, subject, when, written, note))
     except Exception:
