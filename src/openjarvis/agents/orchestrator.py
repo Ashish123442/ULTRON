@@ -717,6 +717,11 @@ class OrchestratorAgent(ToolUsingAgent):
         self._emit_turn_start(input)
 
         # ULTRON direct answer: email lists are written by code, not the model.
+        from openjarvis.ultron_draft import reply as _ultron_draft
+        _ultron_drafted = _ultron_draft(input)
+        if _ultron_drafted:
+            self._emit_turn_end(turns=1, content_length=len(_ultron_drafted))
+            return AgentResult(content=_ultron_drafted, tool_results=[], turns=1)
         _ultron_reply = _ultron_mail_reply(input)
         if _ultron_reply:
             self._emit_turn_end(turns=1, content_length=len(_ultron_reply))
