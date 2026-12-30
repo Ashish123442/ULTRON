@@ -600,7 +600,9 @@ export function InputArea() {
       void startRecording(async () => {
         try {
           const text = await stopRecording();
-          if (text.trim()) void sendRef.current(text);
+          // ULTRON: a spoken send it waits in the box until you tap send.
+          if (/^\W*(?:ultron\W+)?send it\W*$/i.test(text)) setInput(text);
+          else if (text.trim()) void sendRef.current(text);
         } catch {
           // Error is captured in useSpeech
         }
